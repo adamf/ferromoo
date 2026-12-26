@@ -848,11 +848,11 @@ impl Parser<'_> {
                 scat.as_mut().unwrap().push(Scat { id, kind: ScatKind::Optional(dflt) });
             } else {
                 let splice = self.eat_c('@');
-                if scat.is_some() {
+                if let Some(sc) = &mut scat {
                     let name = self.want_id()?;
                     let id = self.slot(&name);
                     let kind = if splice { ScatKind::Rest } else { ScatKind::Required };
-                    scat.as_mut().unwrap().push(Scat { id, kind });
+                    sc.push(Scat { id, kind });
                 } else {
                     args.push(Arg { splice, expr: self.expr(P_ASSIGN)? });
                 }

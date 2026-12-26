@@ -20,7 +20,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use crate::moo::{conn_name, terminal, Login, Moo, TermIn};
+use crate::moo::{conn_name, terminal, Entry, Login, Moo, TermIn};
 use crate::term::Term;
 
 const COOKIE: &str = "moo_session";
@@ -32,13 +32,16 @@ struct WebSession {
     /// If the player is gone and the number has a new owner, this differs.
     name: String,
     expires: Instant,
+    /// The password was checked, and the session is not used yet.
+    fresh: bool,
 }
 
 #[derive(Clone)]
 pub struct Web {
     pub moo: Moo,
     pub port: u16,
-    pub trust_proxy: bool,
+    /// The header in which a proxy gives the client address.
+    pub ip_header: Option<HeaderName>,
     sessions: Arc<Mutex<HashMap<String, WebSession>>>,
 }
 
@@ -46,8 +49,8 @@ pub struct Web {
 #[derive(Clone, Copy)]
 pub struct Peer(pub SocketAddr);
 
-pub async fn serve(l: TcpListener, moo: Moo, trust_proxy: bool, mcp: Router) -> Result<()> {
-    let web = Web { moo, port: l.local_addr()?.port(), trust_proxy, sessions: Arc::default() };
+pub async fn serve(l: TcpListener, moo: Moo, ip_header: Option<HeaderName>, mcp: Router) -> Result<()> {
+    let web = Web { moo, port: l.local_addr()?.port(), ip_header, sessions: Arc::default() };
     let asset = |mime: &'static str, body: &'static str| {
         get(move || async move {
             ([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "no-cache")], body)
@@ -83,10 +86,10 @@ async fn common(
     next: Next,
 ) -> Response {
     let mut peer = addr;
-    if web.trust_proxy {
-        // The proxy adds the address that it saw at the end.
-        let fwd = req.headers().get("x-forwarded-for").and_then(|v| v.to_str().ok());
-        let ip = fwd.and_then(|v| v.rsplit(',').next()).and_then(|v| v.trim().parse::<IpAddr>().ok());
+    if let Some(name) = &web.ip_header {
+        // If there is a list, the proxy added its own entry at the end.
+        let v = req.headers().get_all(name).iter().next_back().and_then(|v| v.to_str().ok());
+        let ip = v.and_then(|v| v.rsplit(',').next()).and_then(|v| v.trim().parse::<IpAddr>().ok());
         if let Some(ip) = ip {
             peer.set_ip(ip);
         }
@@ -189,7 +192,7 @@ async fn login(
                 return fail(StatusCode::INTERNAL_SERVER_ERROR, "No random numbers.".into());
             }
             let id: String = b.iter().map(|x| format!("{x:02x}")).collect();
-            let s = WebSession { player, name: name.clone(), expires: Instant::now() + SESSION };
+            let s = WebSession { player, name: name.clone(), expires: Instant::now() + SESSION, fresh: true };
             web.sessions.lock().unwrap().insert(id.clone(), s);
             let c = set_cookie(&h, &id, SESSION.as_secs());
             ([c], Json(json!({ "name": name }))).into_response()
@@ -222,17 +225,23 @@ async fn socket(
     if !same_origin(&h) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let who = if q.login.is_some() {
-        None
+    let entry = if q.login.is_some() {
+        Entry::Screen
     } else {
         match web.valid(&h).await {
-            Some(s) => Some(s.player),
+            Some(s) if s.fresh => Entry::Password(s.player),
+            Some(s) => Entry::Credential(s.player),
             None => return StatusCode::UNAUTHORIZED.into_response(),
         }
     };
+    if let Some(c) = cookie(&h) {
+        if let Some(s) = web.sessions.lock().unwrap().get_mut(c) {
+            s.fresh = false;
+        }
+    }
     let name = conn_name(web.port, peer);
     let term = Term::new(true, q.cols.unwrap_or(80).clamp(1, 1000));
-    ws.max_message_size(1 << 20).on_upgrade(move |s| bridge(s, web.moo, name, who, term))
+    ws.max_message_size(1 << 20).on_upgrade(move |s| bridge(s, web.moo, name, entry, term))
 }
 
 #[derive(Deserialize)]
@@ -241,11 +250,11 @@ struct Resize {
 }
 
 /// Binary messages are terminal data. Text messages are JSON.
-async fn bridge(ws: WebSocket, moo: Moo, name: String, who: Option<Obj>, term: Term) {
+async fn bridge(ws: WebSocket, moo: Moo, name: String, entry: Entry, term: Term) {
     let (mut tx, mut rx) = ws.split();
     let (in_tx, in_rx) = mpsc::channel(64);
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(64);
-    let session = tokio::spawn(terminal(moo, name, who, term, in_rx, out_tx));
+    let session = tokio::spawn(terminal(moo, name, entry, term, in_rx, out_tx));
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(Duration::from_secs(30));
         loop {

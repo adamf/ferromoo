@@ -720,7 +720,7 @@ impl World {
             return Ok(());
         }
         for (owner, q) in &mut self.queues {
-            for t in q.bg.iter_mut().filter(|t| is_it(t)) {
+            if let Some(t) = q.bg.iter_mut().find(|t| is_it(t)) {
                 if !wiz && who != *owner {
                     return Err(E_PERM);
                 }
@@ -1204,14 +1204,28 @@ impl World {
     }
 
     /// Log in a connection whose client already proved who it is.
-    pub fn login(&mut self, id: u64, player: Obj) -> bool {
-        match self.player_of(id) {
-            Some(who) if who < 0 && self.db.is_user(player) => {
-                self.finish_login(who, player, false);
-                true
+    ///
+    /// If the core did not just check a password itself, it gets a say: the
+    /// server calls `#0:do_credential_login(player)`. The core can record the
+    /// login there. If the result is not the player, the login is refused.
+    pub fn login(&mut self, id: u64, player: Obj, core_checked: bool) -> bool {
+        let Some(who) = self.player_of(id).filter(|who| *who < 0 && self.db.is_user(player)) else {
+            return false;
+        };
+        let hook = "do_credential_login";
+        if !core_checked && self.db.find_callable(SYSTEM, &hook.into()).is_some() {
+            let args = Var::list(vec![Var::Obj(player)]);
+            let (o, v, _) = self.server_task(who, SYSTEM, hook, args, "");
+            if o != Outcome::Done || !v.equal(&Var::Obj(player), true) {
+                let m = format!("REFUSED: {} on {}", self.name_and_number(player), self.conn(who).map_or("", |c| &c.name));
+                self.log(&m);
+                self.notify(who, "*** The MOO did not accept this login. ***");
+                self.boot(who);
+                return false;
             }
-            _ => false,
         }
+        self.finish_login(who, player, false);
+        true
     }
 
     fn finish_login(&mut self, old: Obj, new: Obj, created: bool) {
@@ -1529,8 +1543,9 @@ impl World {
     }
 }
 
-/// Stack size for threads that walk nested values and programs.
-pub const STACK: usize = 1 << 30;
+/// Stack size for threads that walk nested values and programs. Linux refuses
+/// one that is larger than the memory of a small machine.
+pub const STACK: usize = 256 << 20;
 
 fn end_of(o: Outcome) -> TaskEnd {
     if o == Outcome::Aborted { TaskEnd::Aborted } else { TaskEnd::Finished }

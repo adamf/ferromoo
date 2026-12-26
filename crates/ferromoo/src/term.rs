@@ -49,6 +49,41 @@ fn width(c: char) -> usize {
     c.width().unwrap_or(0)
 }
 
+/// Break a line at spaces so that words stay whole. A word that is longer
+/// than a row stays in one piece, because it can be a link.
+fn wrap(line: &str, cols: usize, out: &mut String) {
+    let mut col = 0;
+    // The last space: its place in `out`, and the column after it.
+    let mut space: Option<(usize, usize)> = None;
+    let mut rest = line;
+    while let Some(c) = rest.chars().next() {
+        if c == '\x1b' {
+            let n = ansi::length(rest);
+            out.push_str(&rest[..n]);
+            rest = &rest[n..];
+            continue;
+        }
+        rest = &rest[c.len_utf8()..];
+        col += width(c);
+        if col > cols {
+            if c == ' ' {
+                // Drop the space that would start the next row.
+                out.push_str("\r\n");
+                (col, space) = (0, None);
+                continue;
+            }
+            if let Some((at, after)) = space.take() {
+                out.replace_range(at..at + 1, "\r\n");
+                col -= after;
+            }
+        }
+        if c == ' ' {
+            space = Some((out.len(), col));
+        }
+        out.push(c);
+    }
+}
+
 impl Term {
     pub fn new(tty: bool, cols: usize) -> Term {
         Term {
@@ -128,12 +163,21 @@ impl Term {
         self.draw(out);
     }
 
+    fn put_line(&self, line: &str, out: &mut String) {
+        let line = ansi::clean(line);
+        if self.tty {
+            wrap(&line, self.cols, out);
+            out.push_str("\r\n");
+        } else {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
     /// Show a line of output above the input.
     pub fn print(&mut self, line: &str, out: &mut String) {
         self.erase(out);
         self.prompt.clear();
-        out.push_str(&ansi::clean(line));
-        out.push_str(if self.tty { "\r\n" } else { "\n" });
+        self.put_line(line, out);
         self.draw(out);
     }
     /// Show output that can end without a line break, such as "Password: ".
@@ -146,8 +190,7 @@ impl Term {
         self.prompt.clear();
         if had {
             for l in lines.split('\n') {
-                out.push_str(&ansi::clean(l));
-                out.push_str(if self.tty { "\r\n" } else { "\n" });
+                self.put_line(l, out);
             }
         }
         self.prompt = tail;
@@ -500,6 +543,19 @@ mod tests {
         assert_eq!(e, [Event::Line("say x\u{e9}".into())]);
         assert_eq!(run(&mut t, &mut s, "\x10\x10\r"), [Event::Line("look".into())]);
         assert_eq!(run(&mut t, &mut s, "\x04"), [Event::Eof]);
+    }
+    #[test]
+    fn long_lines_break_at_spaces() {
+        let w = |s, n| {
+            let mut o = String::new();
+            wrap(s, n, &mut o);
+            o
+        };
+        assert_eq!(w("one two three", 7), "one two\r\nthree");
+        assert_eq!(w("one two three", 8), "one two\r\nthree");
+        assert_eq!(w("aaa bbb ccc ddd", 7), "aaa bbb\r\nccc ddd");
+        assert_eq!(w("a \x1b[31mbb\x1b[0m cc", 4), "a \x1b[31mbb\x1b[0m\r\ncc");
+        assert_eq!(w("go http://example.com/x now", 8), "go\r\nhttp://example.com/x\r\nnow");
     }
     #[test]
     fn passwords_are_not_shown() {

@@ -64,6 +64,11 @@ fn sequence(s: &str) -> (Seq, usize) {
     }
 }
 
+/// The length of the escape sequence that `s` starts with.
+pub fn length(s: &str) -> usize {
+    1 + sequence(&s[1..]).1
+}
+
 fn filter(s: &str, keep: bool) -> String {
     if !s.contains(|c: char| c.is_control() && c != '\t') {
         return s.into();

@@ -1,0 +1,4 @@
+target
+.git
+*.db*
+!crates/moo-core/tests/small.db

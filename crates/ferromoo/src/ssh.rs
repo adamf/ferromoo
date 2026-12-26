@@ -9,19 +9,28 @@ use anyhow::{Context, Result};
 use moo_core::value::Obj;
 use russh::keys::{ssh_key, PrivateKey, PublicKeyBase64};
 use russh::server::{
-    Auth, ChannelOpenHandle, Config, Handler, Msg, PublicKeyOffer, Server as _, Session,
+    Auth, ChannelOpenHandle, Config, Handler, Msg, PublicKeyOffer, Session,
     VerifiedPublicKey,
 };
 use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
-use crate::moo::{conn_name, terminal, Login, Moo, TermIn};
+use crate::moo::{conn_name, terminal, Entry, Login, Moo, TermIn};
 use crate::term::Term;
 
 /// These names go to the core's login screen without a password, so that new
 /// players and guests can get in.
 const OPEN_NAMES: [&str; 4] = ["login", "guest", "new", "moo"];
+
+fn methods() -> MethodSet {
+    MethodSet::from(&[MethodKind::PublicKey, MethodKind::Password][..])
+}
+/// Refuse this attempt. The client can try again with either method.
+fn refuse() -> Auth {
+    Auth::Reject { proceed_with_methods: Some(methods()), partial_success: false }
+}
 
 /// Load the host key, or make one the first time.
 fn host_key(path: &Path) -> Result<PrivateKey> {
@@ -38,10 +47,10 @@ fn host_key(path: &Path) -> Result<PrivateKey> {
     Ok(key)
 }
 
-pub async fn serve(l: TcpListener, moo: Moo, key: &Path) -> Result<()> {
+pub async fn serve(l: TcpListener, moo: Moo, key: &Path, proxied: bool) -> Result<()> {
     let mut config = Config::default();
     config.keys = vec![host_key(key)?];
-    config.methods = MethodSet::from(&[MethodKind::PublicKey, MethodKind::Password][..]);
+    config.methods = methods();
     config.auth_rejection_time = Duration::from_secs(1);
     config.auth_rejection_time_initial = Some(Duration::ZERO);
     config.max_auth_attempts = 6;
@@ -51,27 +60,52 @@ pub async fn serve(l: TcpListener, moo: Moo, key: &Path) -> Result<()> {
     config.keepalive_max = 4;
     config.nodelay = true;
     let port = l.local_addr()?.port();
-    let mut s = Server { moo, port };
-    s.run_on_socket(Arc::new(config), &l).await?;
-    Ok(())
+    let config = Arc::new(config);
+    loop {
+        let (mut stream, addr) = match l.accept().await {
+            Ok(x) => x,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+        };
+        let (moo, config) = (moo.clone(), config.clone());
+        tokio::spawn(async move {
+            let _ = stream.set_nodelay(true);
+            let mut peer = addr;
+            if proxied {
+                let h = tokio::time::timeout(Duration::from_secs(5), proxy_header(&mut stream));
+                match h.await {
+                    Ok(Some(p)) => peer = p,
+                    _ => return,
+                }
+            }
+            let client =
+                Client { moo, port, peer, entry: Entry::Screen, channel: None, cols: None, input: None };
+            if let Ok(s) = russh::server::run_stream(config, stream, client).await {
+                let _ = s.await;
+            }
+        });
+    }
 }
 
-struct Server {
-    moo: Moo,
-    port: u16,
-}
-impl russh::server::Server for Server {
-    type Handler = Client;
-    fn new_client(&mut self, peer: Option<SocketAddr>) -> Client {
-        Client {
-            moo: self.moo.clone(),
-            port: self.port,
-            peer: peer.unwrap_or(([0, 0, 0, 0], 0).into()),
-            who: None,
-            channel: None,
-            cols: None,
-            input: None,
+/// Read a version 1 PROXY header: `PROXY TCP4 <from> <to> <port> <port>`.
+async fn proxy_header(s: &mut (impl AsyncRead + Unpin)) -> Option<SocketAddr> {
+    let mut b = Vec::new();
+    // The header has at most 107 bytes. Do not read past its end.
+    while !b.ends_with(b"\r\n") {
+        if b.len() >= 107 {
+            return None;
         }
+        b.push(s.read_u8().await.ok()?);
+    }
+    let line = String::from_utf8(b).ok()?;
+    let w: Vec<&str> = line.split_whitespace().collect();
+    match w[..] {
+        ["PROXY", "TCP4" | "TCP6", from, _, port, _] => {
+            Some(SocketAddr::new(from.parse().ok()?, port.parse().ok()?))
+        }
+        _ => None,
     }
 }
 
@@ -79,8 +113,7 @@ struct Client {
     moo: Moo,
     port: u16,
     peer: SocketAddr,
-    /// `None` for a client that goes to the login screen.
-    who: Option<Obj>,
+    entry: Entry,
     channel: Option<Channel<Msg>>,
     cols: Option<usize>,
     input: Option<mpsc::Sender<TermIn>>,
@@ -114,16 +147,16 @@ impl Handler for Client {
         if OPEN_NAMES.iter().any(|n| n.eq_ignore_ascii_case(user)) {
             return Ok(Auth::Accept);
         }
-        Ok(Auth::reject())
+        Ok(refuse())
     }
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         let name = conn_name(self.port, self.peer);
         match self.moo.check_password(self.peer.ip(), name, user, password).await {
             Login::Ok(o) => {
-                self.who = Some(o);
+                self.entry = Entry::Password(o);
                 Ok(Auth::Accept)
             }
-            _ => Ok(Auth::reject()),
+            _ => Ok(refuse()),
         }
     }
     async fn auth_publickey_offered(
@@ -133,7 +166,7 @@ impl Handler for Client {
     ) -> Result<Auth, Self::Error> {
         Ok(match self.key_owner(user, offer.public_key).await {
             Some(_) => Auth::Accept,
-            None => Auth::reject(),
+            None => refuse(),
         })
     }
     async fn auth_publickey(
@@ -142,9 +175,9 @@ impl Handler for Client {
         key: VerifiedPublicKey<'_>,
     ) -> Result<Auth, Self::Error> {
         let Some(o) = self.key_owner(user, key.public_key).await else {
-            return Ok(Auth::reject());
+            return Ok(refuse());
         };
-        self.who = Some(o);
+        self.entry = Entry::Credential(o);
         let now = moo_core::world::now();
         self.moo.creds.lock().unwrap().touch_key(o, &key.public_key.public_key_bytes(), now);
         Ok(Auth::Accept)
@@ -214,7 +247,7 @@ impl Handler for Client {
         });
         let term = Term::new(self.cols.is_some(), self.cols.unwrap_or(80));
         let name = conn_name(self.port, self.peer);
-        tokio::spawn(terminal(self.moo.clone(), name, self.who, term, in_rx, out_tx));
+        tokio::spawn(terminal(self.moo.clone(), name, self.entry, term, in_rx, out_tx));
         Ok(())
     }
     async fn exec_request(
@@ -248,5 +281,17 @@ impl Handler for Client {
     async fn channel_close(&mut self, _: ChannelId, _: &mut Session) -> Result<(), Self::Error> {
         self.input = None;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn reads_the_proxy_header() {
+        let mut s = &b"PROXY TCP4 203.0.113.9 10.0.0.1 5555 22\r\nSSH-2.0"[..];
+        assert_eq!(proxy_header(&mut s).await, Some("203.0.113.9:5555".parse().unwrap()));
+        assert_eq!(s, b"SSH-2.0");
+        assert_eq!(proxy_header(&mut &b"SSH-2.0-x\r\n"[..]).await, None);
     }
 }

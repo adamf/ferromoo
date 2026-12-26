@@ -1,0 +1,42 @@
+# Change `app`, `primary_region` and the --host name in MOO_ARGS.
+app = "ferromoo"
+primary_region = "sjc"
+# Time to save the database when the machine stops.
+kill_signal = "SIGTERM"
+kill_timeout = "60s"
+
+[env]
+  MOO_ARGS = "--host ferromoo.fly.dev --client-ip-header fly-client-ip --ssh-proxy-protocol"
+
+[mounts]
+  source = "moo_data"
+  destination = "/data"
+
+# The world is in the memory of one machine. Do not run two, and do not stop
+# it when nobody is connected, because tasks run in the background.
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = false
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "20s"
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 2222
+  auto_stop_machines = "off"
+  auto_start_machines = false
+
+  [[services.ports]]
+    port = 22
+    handlers = ["proxy_proto"]
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

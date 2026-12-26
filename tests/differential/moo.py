@@ -35,3 +35,20 @@ class Moo:
 
 def quote(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+class Quiet(Moo):
+    """Reads until the server is quiet, for commands that ask for more input."""
+    def __init__(self, port, login):
+        super().__init__(port, None)
+        self.cmd(login)
+
+    def cmd(self, line, quiet=0.3):
+        self.send(line)
+        self.s.settimeout(quiet)
+        try:
+            while d := self.s.recv(65536):
+                self.buf += d
+        except TimeoutError:
+            pass
+        out, self.buf = self.buf.decode("utf-8", "replace").replace("\r", ""), b""
+        return out.rstrip("\n").split("\n")

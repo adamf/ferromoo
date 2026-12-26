@@ -463,8 +463,8 @@ fn link(objs: Vec<Option<(Object, Links)>>, warnings: &mut Vec<String>) -> Res<V
             })
         })
         .collect();
-    for i in 0..out.len() {
-        let Some(o) = &mut out[i] else { continue };
+    for (i, o) in out.iter_mut().enumerate() {
+        let Some(o) = o else { continue };
         for (f, what) in [(&mut o.parent, "parent"), (&mut o.location, "location")] {
             if *f != NOTHING && !is_valid(*f) {
                 warnings.push(format!("#{i}.{what} was #{f}, which is not valid"));

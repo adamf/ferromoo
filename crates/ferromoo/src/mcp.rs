@@ -286,8 +286,9 @@ impl Hub {
                 if !w.db.is_programmer(who) {
                     return Err("Your player is not a programmer.".into());
                 }
-                // An expression alone gives its value.
-                let expr = format!("return {};", a.code.trim().trim_end_matches(';'));
+                // An expression alone gives its value. The parentheses stop
+                // `return` from taking only the first of several statements.
+                let expr = format!("return ({});", a.code.trim().trim_end_matches(';'));
                 let r = w.eval_as(who, &expr).or_else(|_| w.eval_as(who, &a.code));
                 r.map(|(o, v, _)| (o, v.literal())).map_err(|e| e.join("\n"))
             })
@@ -353,7 +354,8 @@ x = o;
 while (valid(x))
   for p in (`properties(x) ! E_PERM => {}')
     if (length(props) < 200 && ticks_left() > 5000)
-      props = {@props, {p, x, `toliteral(o.(p)) ! ANY'}};
+      v = `toliteral(o.(p)) ! E_PERM => "(not readable)"';
+      props = {@props, tostr(p, " (", x, ") = ", length(v) > 300 ? v[1..300] + "..." | v)};
     endif
   endfor
   x = parent(x);
@@ -364,7 +366,10 @@ while (valid(x))
   names = `verbs(x) ! E_PERM => {}';
   for i in [1..length(names)]
     if (length(verbs) < 300 && ticks_left() > 2000)
-      verbs = {@verbs, {names[i], x, `verb_args(x, i) ! ANY => {}'}};
+      a = `verb_args(x, i) ! ANY => {"?"}';
+      line = tostr(names[i], " (", x, ")");
+      for w in (a) line = line + " " + w; endfor
+      verbs = {@verbs, line};
     endif
   endfor
   x = parent(x);
@@ -447,9 +452,8 @@ impl Hub {
                         w.name_and_number(who)
                     ));
                 }
-                let id = w.open(q, name, SYSTEM, true, false);
-                w.login(id, who);
-                Ok(id)
+                let id = w.open(q.clone(), name, SYSTEM, true, false);
+                if w.login(id, who, false) { Ok(id) } else { Err(drain(&q)) }
             })
             .await
             .map_err(|_| gone())?;
@@ -461,7 +465,14 @@ impl Hub {
 
     /// Run a query about an object, and return its result as JSON.
     async fn query(&self, parts: &axum::http::request::Parts, spec: String, body: String) -> ToolResult {
-        let who = self.agent(parts).player;
+        let agent = self.agent(parts);
+        let _turn = agent.turn.lock().await;
+        // Connect first, so that a player whom the core refuses sees nothing.
+        // The output stays in the queue for the next command.
+        if let Err(m) = self.link(&agent, parts, false).await? {
+            return problem(m);
+        }
+        let who = agent.player;
         let r = self
             .moo
             .with(move |w| {

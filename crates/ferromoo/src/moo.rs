@@ -21,6 +21,17 @@ pub struct Moo {
     limiter: Arc<Limiter>,
 }
 
+/// How a client gets into the world.
+#[derive(Clone, Copy, Debug)]
+pub enum Entry {
+    /// The core shows its login screen.
+    Screen,
+    /// The core has just checked the player's password.
+    Password(Obj),
+    /// An SSH key, a token or a web session. The core can still refuse.
+    Credential(Obj),
+}
+
 /// The world thread has stopped.
 #[derive(Debug)]
 pub struct Gone;
@@ -46,14 +57,17 @@ impl Moo {
         let _ = self.jobs.send(Box::new(f));
     }
 
-    /// Open a connection. A known player is logged in at once. Otherwise the
-    /// core shows its login screen.
-    pub async fn open(&self, out: Arc<OutQueue>, name: String, who: Option<Obj>) -> Result<u64, Gone> {
+    pub async fn open(&self, out: Arc<OutQueue>, name: String, entry: Entry) -> Result<u64, Gone> {
         self.with(move |w| {
             let id = w.open(out, name, SYSTEM, true, false);
-            match who {
-                Some(p) if w.login(id, p) => {}
-                _ => w.greet(id),
+            match entry {
+                Entry::Screen => w.greet(id),
+                Entry::Password(p) => {
+                    w.login(id, p, true);
+                }
+                Entry::Credential(p) => {
+                    w.login(id, p, false);
+                }
             }
             id
         })
@@ -152,13 +166,13 @@ pub enum TermIn {
 pub async fn terminal(
     moo: Moo,
     name: String,
-    who: Option<Obj>,
+    entry: Entry,
     mut term: Term,
     mut input: mpsc::Receiver<TermIn>,
     output: mpsc::Sender<Vec<u8>>,
 ) {
     let q = Arc::new(OutQueue::default());
-    let Ok(id) = moo.open(q.clone(), name, who).await else { return };
+    let Ok(id) = moo.open(q.clone(), name, entry).await else { return };
     loop {
         let mut s = String::new();
         tokio::select! {

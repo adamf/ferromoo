@@ -81,9 +81,13 @@ struct Serve {
     /// A public host name of the web server. MCP refuses other names.
     #[arg(long = "host")]
     hosts: Vec<String>,
-    /// Take the client address from the proxy's X-Forwarded-For header.
+    /// The header in which your proxy gives the client address, such as
+    /// fly-client-ip or x-forwarded-for. Use it only behind a proxy.
     #[arg(long)]
-    trust_proxy: bool,
+    client_ip_header: Option<axum::http::HeaderName>,
+    /// Expect a PROXY protocol header on each SSH connection.
+    #[arg(long)]
+    ssh_proxy_protocol: bool,
     #[command(flatten)]
     compat: Compat,
 }
@@ -129,12 +133,12 @@ fn main() -> Result<()> {
         }
         Cmd::Eval(a) => eval(a),
         Cmd::Token { db, player, label } => {
-            let mut w = offline(&db, Options::default())?;
+            let _lock = lock(&beside(&db, ".lock"))?;
+            let w = offline(&db, Options::default())?;
             let who = find_player(&w, &player)?;
             let t = w.creds.lock().unwrap().create_token(who, &label, moo_core::world::now());
             let t = t.map_err(|e| anyhow::anyhow!(e.message()))?;
             println!("{t}");
-            w.log("done");
             Ok(())
         }
     })?;
@@ -184,6 +188,7 @@ fn run_code(w: &mut World, who: Obj, code: &str) -> Result<Var> {
 }
 
 fn eval(a: Eval) -> Result<()> {
+    let _lock = if a.save { Some(lock(&beside(&a.db, ".lock"))?) } else { None };
     let mut w = offline(&a.db, Options::default())?;
     let who = match &a.player {
         Some(p) => find_player(&w, p)?,
@@ -215,6 +220,9 @@ fn init(a: Init) -> Result<()> {
             ((0..16).map(|_| SET[w.random(SET.len() as u64) as usize] as char).collect(), true)
         }
     };
+    if pw.is_empty() || pw.contains(char::is_whitespace) {
+        bail!("cores split a login line at spaces, so the password cannot have a space in it");
+    }
     let set = format!("player.password = crypt({}); return 1;", Var::str(pw.clone()).literal());
     match run_code(&mut w, who, &set) {
         Ok(_) if random => println!("The password of {name} is {pw}"),
@@ -275,7 +283,7 @@ fn serve(a: Serve) -> Result<()> {
         let l = bind("SSH", addr)?;
         w.log(&format!("SSH on {}", l.local_addr()?));
         let (moo, key) = (moo.clone(), beside(&a.db, ".ssh_host_key"));
-        rt.spawn(async move { report("SSH", ssh::serve(l, moo, &key).await) });
+        rt.spawn(async move { report("SSH", ssh::serve(l, moo, &key, a.ssh_proxy_protocol).await) });
     }
     if let Some(addr) = addrs.1 {
         let l = bind("the web", addr)?;
@@ -284,7 +292,7 @@ fn serve(a: Serve) -> Result<()> {
         let _g = rt.enter();
         let mcp = mcp::router(moo.clone(), port, &a.hosts);
         let moo = moo.clone();
-        rt.spawn(async move { report("web", web::serve(l, moo, a.trust_proxy, mcp).await) });
+        rt.spawn(async move { report("web", web::serve(l, moo, a.client_ip_header, mcp).await) });
     }
     if let Some(addr) = addrs.2 {
         if !addr.ip().is_loopback() {
