@@ -8,4 +8,5 @@ if [ ! -e "$DB" ]; then
   ferromoo init --core "${MOO_CORE:-/usr/share/ferromoo/LambdaCore.db}" --db "$DB"
 fi
 unset MOO_WIZARD_PASSWORD
+[ -z "$FLY_APP_NAME" ] || set -- "$@" --host "$FLY_APP_NAME.fly.dev"
 exec ferromoo serve --db "$DB" --web 0.0.0.0:8080 --ssh 0.0.0.0:2222 "$@" $MOO_ARGS

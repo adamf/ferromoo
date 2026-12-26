@@ -1,5 +1,6 @@
 //! SSH access: `ssh -p 2222 NAME@host`.
 
+use std::borrow::Cow;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use russh::server::{
     Auth, ChannelOpenHandle, Config, Handler, Msg, PublicKeyOffer, Session,
     VerifiedPublicKey,
 };
-use russh::{Channel, ChannelId, MethodKind, MethodSet, Pty};
+use russh::{kex, Channel, ChannelId, MethodKind, MethodSet, Pty};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -23,6 +24,18 @@ use crate::term::Term;
 /// These names go to the core's login screen without a password, so that new
 /// players and guests can get in.
 const OPEN_NAMES: [&str; 4] = ["login", "guest", "new", "moo"];
+
+/// Key exchanges that a quantum computer cannot break later from a recording.
+/// Each one also has a classical part. There is no classical fallback, so
+/// OpenSSH must be version 9.0 or newer.
+const KEX: &[kex::Name] = &[
+    kex::MLKEM768X25519_SHA256,
+    kex::MLKEM768NISTP256_SHA256,
+    kex::SNTRUP761X25519_SHA512,
+    kex::SNTRUP761X25519_SHA512_OPENSSH,
+    kex::EXTENSION_SUPPORT_AS_SERVER,
+    kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+];
 
 fn methods() -> MethodSet {
     MethodSet::from(&[MethodKind::PublicKey, MethodKind::Password][..])
@@ -59,6 +72,7 @@ pub async fn serve(l: TcpListener, moo: Moo, key: &Path, proxied: bool) -> Resul
     config.keepalive_interval = Some(Duration::from_secs(30));
     config.keepalive_max = 4;
     config.nodelay = true;
+    config.preferred.kex = Cow::Borrowed(KEX);
     let port = l.local_addr()?.port();
     let config = Arc::new(config);
     loop {

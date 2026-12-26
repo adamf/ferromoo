@@ -12,7 +12,7 @@ libc = "0.2"
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
 axum = { version = "0.8.9", features = ["ws", "macros"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
-russh = "0.67.1"
+russh = { version = "0.67.1", features = ["sntrup"] }
 rmcp = { version = "3.17.0", features = ["server", "transport-streamable-http-server", "schemars", "macros"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

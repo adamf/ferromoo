@@ -3,33 +3,26 @@
 The world is in the memory of one machine, and the file is on one volume. Run
 one machine, and keep it on.
 
-1. Change the name and the region in `fly.toml`. The name is also in `MOO_ARGS`.
-2. Create the app and its volume:
-
 ```
-fly launch --no-deploy --copy-config --name YOUR-APP
-fly volumes create moo_data --size 1
+fly auth login
+deploy/fly.sh YOUR-APP
 ```
 
-3. Set the first password of the wizard. It cannot have a space:
-
-```
-fly secrets set MOO_WIZARD_PASSWORD=...
-```
-
-4. Give the app an address for SSH. A dedicated IPv4 address has a monthly
-   price. IPv6 does not:
-
-```
-fly ips allocate-v4
-fly ips allocate-v6
-```
-
-5. Start it with `fly deploy --ha=false`. The option prevents a second machine.
-6. Connect to `https://YOUR-APP.fly.dev` or with `ssh wizard@YOUR-APP.fly.dev`.
+The script makes the app, the volume, the addresses and the first password of
+the wizard. Then it deploys, and it checks the certificate and the SSH key
+exchange. Run it again to deploy a new version. SSH uses a dedicated IPv4
+address, which has a monthly price.
 
 The start script makes a LambdaCore world if the volume is empty. After that,
 it does not read the password again.
+
+## Encryption
+
+- Fly makes and renews the certificate for HTTPS, and sends HTTP to HTTPS.
+- SSH accepts only hybrid post-quantum key exchanges (ML-KEM-768 or
+  sntrup761, each with a classical exchange). OpenSSH 9.0 or newer is
+  necessary. The host key and the player keys are classical, because OpenSSH
+  has no post-quantum signatures.
 
 ## Operation
 
