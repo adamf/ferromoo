@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<title>MOO</title>
+<link rel="stylesheet" href="xterm.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="login" hidden>
+  <form id="form">
+    <h1>Connect to the MOO</h1>
+    <label>Name <input id="name" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
+    <label>Password <input id="password" name="password" type="password" autocomplete="current-password"></label>
+    <p id="error" role="alert"></p>
+    <button type="submit">Log in</button>
+    <button type="button" id="screen">Open the login screen</button>
+    <p class="hint">Use the login screen to connect as a guest or to make a new character.</p>
+  </form>
+</main>
+<div id="session" hidden>
+  <header>
+    <span id="who"></span>
+    <label><input type="checkbox" id="reader"> Screen reader mode</label>
+    <button type="button" id="leave">Log out</button>
+  </header>
+  <div id="term"></div>
+</div>
+<script src="xterm.js"></script>
+<script src="addon-fit.js"></script>
+<script src="addon-web-links.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
