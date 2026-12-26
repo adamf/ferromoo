@@ -64,3 +64,7 @@ results and for the differences.
 One thread runs all MOO code, one task at a time. The network code sends it
 jobs. A checkpoint copies only the objects that change while another thread
 writes the file.
+
+## License
+
+MIT. The browser terminal is xterm.js, which is also under the MIT license.
