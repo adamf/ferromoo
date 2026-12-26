@@ -1,4 +1,6 @@
 FROM rust:1-slim-bookworm AS build
+# The cryptography library compiles C code.
+RUN apt-get update && apt-get install -y --no-install-recommends cmake make g++ perl
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked -p ferromoo
